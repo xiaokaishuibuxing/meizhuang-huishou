@@ -25,7 +25,7 @@ textarea{width:100%;height:300px;font-size:13px} .row{display:flex;gap:8px;justi
 <button id="adj">全部加减</button><button id="undo" disabled>撤销</button>
 <button id="ocrBtn">拍照识别</button><input type="file" id="file" accept="image/*" hidden>
 <button id="exp" class="primary">导出图片</button><button id="reset">恢复原表</button>
-</div><div class="note">改价保存在本机浏览器，换设备不互通。拍照识别为浏览器 OCR，中文小字可能出错，确认预览后再合并。</div></header>
+</div><div class="note">改价保存在本机浏览器，换设备不互通。拍照识别会自动按三栏切分识别；整表仍需核对预览，拍单栏更准。</div></header>
 <main><div class="top">均为参考行情，以当天结算行情报价<br>快递当天16:00前到货当天结算，同城16:00前到货当天结算。过点第二天结算（个别美妆无报价可私聊咨询）同城收美妆可面交<br>坚持当天到货当天结算，提高资金周转效率，保障资金安全！服务至上！安全至上！</div>
 <div class="grid" id="grid"></div></main>
 <dialog id="dlg"><h3 style="margin:0 0 8px">识别预览（每行：品牌|产品|回收价，可改）</h3>
@@ -90,16 +90,55 @@ document.getElementById('exp').onclick=()=>{
 };
 const dlg=document.getElementById('dlg');
 document.getElementById('ocrBtn').onclick=()=>document.getElementById('file').click();
+const BRANDS=['SK2系列','cpb肌肤之匙','WHOO后','雅顿','娇韵诗','科颜氏','希思黎','修丽可','赫莲娜','黛珂','馥蕾诗','海蓝之谜','兰蔻','资生堂','香水系列','芭比布朗','圣罗兰','香奈儿 植村秀','碧欧泉','BA','倩碧','欧舒丹','安耐晒','雅诗兰黛','娇兰'];
+const ALIAS={袋珂:'黛珂',倩医:'倩碧',倩自:'倩碧',媳韵诗:'娇韵诗',兰营:'兰蔻',兰莹:'兰蔻',酸蓓诗:'馥蕾诗',雅诗兰袋:'雅诗兰黛',安耐栖:'安耐晒',安耐郴:'安耐晒',欧千骨:'欧舒丹',香亲儿:'香奈儿 植村秀',海蓝之迹:'海蓝之谜',海蓝之说:'海蓝之谜'};
+const clean=s=>s.replace(/[|｜\[\]{}<>~^_=+*®©]/g,' ').replace(/\s+/g,'').replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/,'').replace(/[^\u4e00-\u9fffA-Za-z0-9/]+$/,'');
+function lev(a,b){const m=a.length,n=b.length,d=Array.from({length:m+1},(_,i)=>[i,...Array(n).fill(0)]);for(let j=0;j<=n;j++)d[0][j]=j;for(let i=1;i<=m;i++)for(let j=1;j<=n;j++)d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));return d[m][n]}
+const sim=(a,b)=>1-lev(a,b)/Math.max(a.length,b.length,1);
+function brandOf(s){const c=clean(s);for(const k in ALIAS)if(c.includes(k))return ALIAS[k];let best=null,bs=0;for(const b of BRANDS){const bb=clean(b);if(c===bb||c.startsWith(bb))return b;const sc=sim(c,bb);if(sc>bs){bs=sc;best=b}}return bs>=0.55?best:null}
+function parseCol(text){
+ const catalog=INITIAL.flat().filter(x=>x.t==='i');let brand='未分类';const out=[];
+ for(let raw of text.split('\n')){let line=clean(raw);if(line.length<2)continue;
+  if(/产品|回收价|结算|参考行情/.test(line))continue;
+  const b=brandOf(line);
+  if(b&&line.length<=clean(b).length+2&&!/\d{2,}/.test(line)){brand=b;continue}
+  let price='',product=line;const m=line.match(/(\d+(?:\/\d*)+|\/\d+|\d+)$/);
+  if(m){const cand=m[1];if(!/(ml|g|年|粒|套|盒|版|款|水|乳|霜|液)$/i.test(line)||cand.includes('/')){price=cand;product=line.slice(0,line.length-cand.length)}}
+  if(price&&!price.includes('/')&&parseInt(price)>9999)price='';
+  product=product.replace(/^[^\u4e00-\u9fffA-Za-z]+/,'');
+  if(product.length<3)continue;
+  if(!/[\u4e00-\u9fff]/.test(product)&&!/^(SK2|CPB|HR|BA)/i.test(product))continue;
+  if((product.match(/[\u4e00-\u9fff]/g)||[]).length<2&&!/^(SK2|CPB|HR|BA)/i.test(product))continue;
+  if(/^[A-Za-z]{6,}$/.test(product))continue;
+  let best=null,bs=0;for(const it of catalog){const sc=sim(product,clean(it.product));if(sc>bs){bs=sc;best=it}}
+  if(best&&bs>=0.68)out.push({brand:best.brand,product:best.product,price});
+  else out.push({brand:brandOf(product)||brand,product,price});
+ }
+ return out;
+}
+async function cropCols(file){
+ const bmp=await createImageBitmap(file),W=bmp.width,H=bmp.height,top=Math.floor(H*0.075),parts=[];
+ for(let i=0;i<3;i++){
+  const x0=Math.floor(W*i/3),x1=Math.floor(W*(i+1)/3),sx=Math.max(0,x0-2),sw=Math.min(W,x1+2)-sx,sh=H-top;
+  const cv=document.createElement('canvas');cv.width=sw*3;cv.height=sh*3;const x=cv.getContext('2d');
+  x.imageSmoothingEnabled=true;x.drawImage(bmp,sx,top,sw,sh,0,0,cv.width,cv.height);
+  const img=x.getImageData(0,0,cv.width,cv.height),d=img.data;
+  for(let k=0;k<d.length;k+=4){let g=0.299*d[k]+0.587*d[k+1]+0.114*d[k+2];g=Math.max(0,Math.min(255,(g-128)*1.3+128));d[k]=d[k+1]=d[k+2]=g}
+  x.putImageData(img,0,0);parts.push(cv);
+ }
+ return parts;
+}
 document.getElementById('file').onchange=async e=>{
- const f=e.target.files[0];if(!f)return;const btn=document.getElementById('ocrBtn');btn.textContent='识别中…';btn.disabled=true;
+ const f=e.target.files[0];if(!f)return;const btn=document.getElementById('ocrBtn');btn.disabled=true;
  try{
-  const {data}=await Tesseract.recognize(f,'chi_sim+eng');
-  let brand='未分类';const out=[];
-  for(let line of data.text.split('\n')){line=line.replace(/\s+/g,' ').trim();if(line.length<2)continue;
-   const m=line.match(/^(.*?)[\s:：]*(\d+(?:\s*\/\s*\d*)?|\/\d+)\s*$/);
-   if(m&&m[1].length>=2)out.push(`${brand}|${m[1].trim()}|${m[2].replace(/\s/g,'')}`);
-   else if(line.length<=12&&!/产品|回收价|结算|行情/.test(line))brand=line;
+  const parts=await cropCols(f);const worker=await Tesseract.createWorker('chi_sim+eng');
+  await worker.setParameters({tessedit_pageseg_mode:'6'});
+  const seen=new Set(),out=[];
+  for(let i=0;i<3;i++){btn.textContent=`识别中 ${i+1}/3…`;
+   const {data}=await worker.recognize(parts[i]);
+   for(const it of parseCol(data.text)){const key=it.product+'|'+it.price;if(seen.has(key))continue;seen.add(key);out.push(`${it.brand}|${it.product}|${it.price}`)}
   }
+  await worker.terminate();
   document.getElementById('preview').value=out.join('\n');dlg.showModal();
  }catch(err){alert('识别失败：'+err.message)}finally{btn.textContent='拍照识别';btn.disabled=false;e.target.value=''}
 };
